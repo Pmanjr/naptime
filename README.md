@@ -77,7 +77,8 @@ without a countdown.
 ## Setup
 
 Requirements: Flutter 3.41+ (Dart 3.11+). For Windows builds, Visual Studio
-with the "Desktop development with C++" workload. For Android, the Android
+with the "Desktop development with C++" workload plus the "C++ ATL" component
+(needed by `flutter_secure_storage`). For Android, the Android
 SDK.
 
 ```sh
