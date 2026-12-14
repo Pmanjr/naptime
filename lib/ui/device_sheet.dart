@@ -7,9 +7,10 @@ import '../state/providers.dart';
 import 'devices_screen.dart';
 
 const _presets = <(String, Duration)>[
+  ('60s', Duration(seconds: 60)),
+  ('2m', Duration(minutes: 2)),
+  ('5m', Duration(minutes: 5)),
   ('30m', Duration(minutes: 30)),
-  ('1h', Duration(hours: 1)),
-  ('2h', Duration(hours: 2)),
   ('3h', Duration(hours: 3)),
 ];
 

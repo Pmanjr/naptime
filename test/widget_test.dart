@@ -116,7 +116,7 @@ void main() {
       findsOneWidget,
     );
 
-    await tester.tap(find.text('1h'));
+    await tester.tap(find.text('60s'));
     await tester.pumpAndSettle();
     expect(routers[profile.id]!.banned, {_phone});
     expect(find.textContaining('1 block stays until'), findsOneWidget);

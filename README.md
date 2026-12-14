@@ -16,7 +16,7 @@ Supported routers:
 
 - Device list merged from DHCP leases and currently connected WiFi clients:
   hostname, MAC, IP, online dot, and a `BANNED · 1h12m left` badge.
-- Nap mode: 30 m / 1 h / 2 h / 3 h / custom, plus Unban.
+- Nap mode: 60 s / 2 m / 5 m / 30 m / 3 h / custom, plus Unban.
 - Per-device nicknames (stored on your device only).
 - Watch list: mark a device as a target by hostname + MAC. During a nap, if a
   target shows up again (same MAC, or a new randomised MAC with the same
