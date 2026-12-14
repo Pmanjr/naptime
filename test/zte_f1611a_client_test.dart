@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -159,29 +162,57 @@ void main() {
     Future<void> login() => client.login(FakeZte.username, FakeZte.password);
 
     group('login', () {
-      test('fetches the token, then the page, then posts the hash', () async {
+      test('page, session token, login token, then the hash', () async {
         await login();
 
         expect(zte.requests.map((r) => '${r.method} ${r.tag}'), [
-          'GET login_token',
           'GET ',
+          'GET login_entry',
+          'GET login_token',
           'POST login_entry',
         ]);
-        expect(zte.requests[0].query, {
+        expect(zte.requests[0].query, isEmpty);
+        expect(zte.requests[1].query, {
+          '_type': 'loginData',
+          '_tag': 'login_entry',
+        });
+        expect(zte.requests[2].query, {
           '_type': 'loginData',
           '_tag': 'login_token',
         });
-        expect(zte.requests[1].query, isEmpty);
 
-        final post = zte.requests[2];
+        final post = zte.requests[3];
         expect(post.query, {'_type': 'loginData', '_tag': 'login_entry'});
         expect(post.form, {
           'action': 'login',
           'Username': FakeZte.username,
           'Password': zteHashPassword(FakeZte.password, FakeZte.loginToken),
-          '_sessionTOKEN': 'tok1',
+          '_sessionTOKEN': 'login-tok1',
         });
         expect(post.form.values, isNot(contains(FakeZte.password)));
+        expect(post.check, isNull, reason: 'the login form is not signed');
+      });
+
+      test(
+        'uses the token embedded in the login page when there is one',
+        () async {
+          zte.loginTokenFromEndpoint = false;
+
+          await login();
+
+          expect(zte.requests.map((r) => '${r.method} ${r.tag}'), [
+            'GET ',
+            'GET login_token',
+            'POST login_entry',
+          ]);
+          expect(zte.requests.last.form['_sessionTOKEN'], 'login-tok1');
+        },
+      );
+
+      test('a lockout is reported before any password hash is sent', () async {
+        zte.lockingTime = 30;
+        await expectLater(login(), throwsA(isA<RouterAuthException>()));
+        expect(zte.posts, isEmpty);
       });
 
       test('uses plain HTTP on the configured host', () async {
@@ -260,9 +291,41 @@ void main() {
         expect(desktop.port, 'LAN1');
         expect(devices.any((d) => d.isCurrentClient), isFalse);
 
-        final tags = zte.requests.skip(3).map((r) => r.tag);
-        expect(tags, ['wlan_homepage_lua.lua', 'accessdev_homepage_lua.lua']);
+        final tags = zte.requests.skip(4).map((r) => r.tag);
+        expect(tags, [
+          'homePage',
+          'wlan_homepage_lua.lua',
+          'accessdev_homepage_lua.lua',
+        ]);
       });
+
+      test(
+        'opens the page a read belongs to, once, and switches back',
+        () async {
+          // The router refuses data of a page that is not the one open.
+          await client.listDevices();
+          await client.listDevices();
+          await client.listBlocked();
+          await client.readFilterState();
+          await client.listDevices();
+
+          final pages = zte.requests
+              .where((r) => r.query['_type'] == 'menuView')
+              .map((r) => r.tag);
+          expect(pages, ['homePage', 'filterCriteria', 'homePage']);
+          expect(zte.logins, 1, reason: 'no re-login was needed');
+        },
+      );
+
+      test(
+        'reads devices again after a write left the filter page open',
+        () async {
+          await client.block(_phone, label: 'test-phone');
+          final devices = await client.listDevices();
+          expect(devices, isNotEmpty);
+          expect(zte.logins, 1);
+        },
+      );
 
       test('listDevices flags the device the app runs on by IP', () async {
         localIps = {'192.0.2.10'};
@@ -443,6 +506,56 @@ void main() {
         expect(instId, isNotNull);
         expect(zte.logins, 2);
         expect(zte.rules, hasLength(1));
+      });
+    });
+
+    group('integrity check', () {
+      setUp(login);
+
+      test('writes carry a Check header matching the exact body', () async {
+        await client.block(_phone, label: 'test phone');
+        await client.unblock(_phone);
+
+        final writes = zte.postsTo(_macFilter);
+        expect(writes, hasLength(2));
+        for (final write in writes) {
+          expect(
+            fakeZteDecrypt(write.check!),
+            sha256.convert(utf8.encode(write.body)).toString(),
+          );
+        }
+        expect(zte.rejectedWrites, 0);
+        // Encoded like the web interface does: %3A, never '+' for a space.
+        expect(
+          writes.first.body,
+          contains('SrcMacAddr=aa%3Abb%3Acc%3Add%3Aee%3A01'),
+        );
+        expect(writes.first.body, contains('Name=naptime%3Atest_phone'));
+        expect(writes.first.body, isNot(contains('+')));
+      });
+
+      test('the header differs per request', () async {
+        await client.block(_phone, label: 'a');
+        await client.block(_tablet, label: 'b');
+        final checks = zte.postsTo(_macFilter).map((r) => r.check).toSet();
+        expect(checks, hasLength(2));
+      });
+
+      test('no header when the router does not ask for it', () async {
+        zte.integCheck = false;
+        await login();
+
+        await client.block(_phone, label: 'test-phone');
+
+        expect(zte.postsTo(_macFilter).single.check, isNull);
+        expect(zte.rules, hasLength(1));
+      });
+
+      test('the enable-filter write is signed too', () async {
+        zte.macFilterEnable = '0';
+        await client.block(_phone, label: 'test-phone');
+        expect(zte.postsTo(_filterGlobal).single.check, isNotNull);
+        expect(zte.rejectedWrites, 0);
       });
     });
 

@@ -9,6 +9,7 @@ import 'package:xml/xml.dart';
 
 import 'models.dart';
 import 'router_client.dart';
+import 'zte_integrity.dart';
 
 // ---------------------------------------------------------------------------
 // Pure helpers (unit tested on their own)
@@ -235,6 +236,7 @@ class ZteF1611aClient implements RouterClient {
   static const _filterGlobalTag = 'firewall_filterglobal_lua.lua';
   static const _macFilterTag = 'firewall_macfilterv3_lua.lua';
   static const _filterPage = 'filterCriteria';
+  static const _homePage = 'homePage';
 
   final String host;
   final Duration requestTimeout;
@@ -244,7 +246,13 @@ class ZteF1611aClient implements RouterClient {
   final _cookies = <String, String>{};
   String? _username;
   String? _password;
-  bool _filterPageOpened = false;
+
+  /// The menu page the router last served. It only answers data requests
+  /// that belong to that page; anything else gets `SessionTimeout`.
+  String? _currentPage;
+
+  /// Set at login when the router wants writes signed (`IntegCheck`).
+  ZteRsaPublicKey? _checkKey;
 
   static http.Client _defaultHttpClient() =>
       IOClient(HttpClient()..connectionTimeout = const Duration(seconds: 6));
@@ -262,7 +270,18 @@ class ZteF1611aClient implements RouterClient {
     _cookies
       ..clear()
       ..['_TESTCOOKIESUPPORT'] = '1';
-    _filterPageOpened = false;
+    _currentPage = null;
+
+    _checkKey = null;
+
+    // The login page tells us whether writes have to be signed, and with
+    // which public key. Older pages also carry the session token inline.
+    final page = await _get(const {});
+    if (zteExtractIntegCheck(page) ?? false) {
+      _checkKey = zteExtractPublicKey(page);
+    }
+    final sessionToken =
+        zteExtractSessionToken(page) ?? await _fetchLoginSessionToken();
 
     final tokenBody = await _get({'_type': 'loginData', '_tag': 'login_token'});
     final loginToken = zteParseLoginToken(tokenBody);
@@ -270,35 +289,19 @@ class ZteF1611aClient implements RouterClient {
       throw const RouterException('Router did not return a login token.');
     }
 
-    final sessionToken = zteExtractSessionToken(await _get(const {}));
-    if (sessionToken == null) {
-      throw const RouterException('Unexpected login page from the router.');
-    }
-
     final body = await _post(
       {'_type': 'loginData', '_tag': 'login_entry'},
       {
+        // Same field order as the router's own login form.
         'action': 'login',
-        'Username': username,
         'Password': zteHashPassword(password, loginToken),
+        'Username': username,
         '_sessionTOKEN': sessionToken,
       },
     );
 
-    final Object? json;
-    try {
-      json = jsonDecode(body);
-    } on FormatException {
-      throw const RouterException('Unexpected login response from the router.');
-    }
-    if (json is! Map) {
-      throw const RouterException('Unexpected login response from the router.');
-    }
-
-    final locked = num.tryParse('${json['lockingTime'] ?? ''}') ?? 0;
-    if (locked > 0) {
-      throw RouterAuthException('Locked, retry in ${locked.ceil()}s');
-    }
+    final json = _loginJson(body);
+    _throwIfLocked(json);
     final error = _plainText(json['loginErrMsg']);
     if (error.isNotEmpty) throw RouterAuthException(error);
     if (json['login_need_refresh'] == false) {
@@ -309,8 +312,40 @@ class ZteF1611aClient implements RouterClient {
     _password = password;
   }
 
+  /// The login form's session token: the page asks for it with a GET on the
+  /// login endpoint, which also reports a running lockout.
+  Future<String> _fetchLoginSessionToken() async {
+    final json = _loginJson(
+      await _get({'_type': 'loginData', '_tag': 'login_entry'}),
+    );
+    _throwIfLocked(json);
+    final token = json['sess_token'];
+    if (token is! String || token.isEmpty) {
+      throw const RouterException('Router did not return a session token.');
+    }
+    return token;
+  }
+
+  static Map<Object?, Object?> _loginJson(String body) {
+    try {
+      final json = jsonDecode(body);
+      if (json is Map) return json;
+    } on FormatException {
+      // Fall through.
+    }
+    throw const RouterException('Unexpected login response from the router.');
+  }
+
+  static void _throwIfLocked(Map<Object?, Object?> json) {
+    final locked = num.tryParse('${json['lockingTime'] ?? ''}') ?? 0;
+    if (locked > 0) {
+      throw RouterAuthException('Locked, retry in ${locked.ceil()}s');
+    }
+  }
+
   @override
   void close() {
+    _checkKey = null;
     _cookies.clear();
     _username = null;
     _password = null;
@@ -322,8 +357,8 @@ class ZteF1611aClient implements RouterClient {
   /// WiFi and wired clients currently known to the router.
   @override
   Future<List<RouterDevice>> listDevices() async {
-    final wifi = await _data(_wifiClientsTag);
-    final wired = await _data(_wiredClientsTag);
+    final wifi = await _data(_wifiClientsTag, page: _homePage);
+    final wired = await _data(_wiredClientsTag, page: _homePage);
     Set<String> localIps;
     try {
       localIps = await _localAddresses();
@@ -367,7 +402,7 @@ class ZteF1611aClient implements RouterClient {
   };
 
   Future<List<ZteMacRule>> readRules() async {
-    final xml = await _data(_macFilterTag, filterPage: true);
+    final xml = await _data(_macFilterTag, page: _filterPage);
     return [
       for (final instance in xml.allInstances)
         ?ZteMacRule.fromInstance(instance),
@@ -375,7 +410,7 @@ class ZteF1611aClient implements RouterClient {
   }
 
   Future<ZteFilterState> readFilterState() async {
-    final xml = await _data(_filterGlobalTag, filterPage: true);
+    final xml = await _data(_filterGlobalTag, page: _filterPage);
     for (final instance in xml.allInstances) {
       final enable = instance['MacFilterEnable'];
       final target = instance['MacFilterTarget'];
@@ -555,13 +590,9 @@ class ZteF1611aClient implements RouterClient {
     }
   }
 
-  Future<ZteXml> _data(String tag, {bool filterPage = false}) =>
+  Future<ZteXml> _data(String tag, {required String page}) =>
       _withSession(() async {
-        // The filter data is only served after its settings page was opened.
-        if (filterPage && !_filterPageOpened) {
-          await _openPage(_filterPage);
-          _filterPageOpened = true;
-        }
+        if (_currentPage != page) await _openPage(page);
         return _parse(await _get({'_type': 'menuData', '_tag': tag}));
       });
 
@@ -577,13 +608,22 @@ class ZteF1611aClient implements RouterClient {
       final body = await _post(
         {'_type': 'menuData', '_tag': tag},
         {...fields, '_sessionTOKEN': token},
+        signed: true,
       );
       return _parse(body);
     });
   }
 
-  Future<String> _openPage(String page) =>
-      _get({'_type': 'menuView', '_tag': page, 'Menu3Location': '0'});
+  Future<String> _openPage(String page) async {
+    _currentPage = null;
+    final body = await _get({
+      '_type': 'menuView',
+      '_tag': page,
+      'Menu3Location': '0',
+    });
+    _currentPage = page;
+    return body;
+  }
 
   ZteXml _parse(String body) {
     final xml = ZteXml.tryParse(body);
@@ -609,6 +649,7 @@ class ZteF1611aClient implements RouterClient {
 
   Map<String, String> get _headers => {
     'Referer': 'http://$host/',
+    'X-Requested-With': 'XMLHttpRequest',
     if (_cookies.isNotEmpty)
       'Cookie': _cookies.entries.map((e) => '${e.key}=${e.value}').join('; '),
   };
@@ -616,8 +657,22 @@ class ZteF1611aClient implements RouterClient {
   Future<String> _get(Map<String, String> query) =>
       _send(() => _http.get(_uri(query), headers: _headers));
 
-  Future<String> _post(Map<String, String> query, Map<String, String> form) =>
-      _send(() => _http.post(_uri(query), headers: _headers, body: form));
+  /// POSTs [form]. With [signed] the body gets the router's integrity header
+  /// when the router asked for it at login.
+  Future<String> _post(
+    Map<String, String> query,
+    Map<String, String> form, {
+    bool signed = false,
+  }) {
+    final body = zteEncodeForm(form);
+    final key = signed ? _checkKey : null;
+    final headers = {
+      ..._headers,
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      if (key != null) 'Check': zteCheckHeader(key, body),
+    };
+    return _send(() => _http.post(_uri(query), headers: headers, body: body));
+  }
 
   Future<String> _send(Future<http.Response> Function() request) async {
     final http.Response response;
