@@ -1,21 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/router_client.dart';
 import '../state/providers.dart';
 import 'login_screen.dart';
+import 'profile_switcher.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
-  Future<void> _editRouterIp(BuildContext context, WidgetRef ref) async {
-    final current = ref.read(authProvider).routerIp;
-    final ip = await showDialog<String>(
+  Future<void> _editHost(BuildContext context, WidgetRef ref) async {
+    final current = ref.read(authProvider).active?.host ?? '';
+    final host = await showDialog<String>(
       context: context,
-      builder: (_) => _RouterIpDialog(initial: current),
+      builder: (_) => _RouterHostDialog(initial: current),
     );
-    if (ip == null || ip == current || !context.mounted) return;
+    if (host == null || host == current || !context.mounted) return;
+    if (!await confirmLeaveHeldBlocks(context, ref)) return;
+    if (!context.mounted) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
-    await ref.read(authProvider.notifier).changeRouterIp(ip);
+    await ref.read(authProvider.notifier).changeActiveHost(host);
   }
 
   Future<void> _logout(
@@ -23,26 +27,69 @@ class SettingsScreen extends ConsumerWidget {
     WidgetRef ref, {
     required bool forget,
   }) async {
+    if (!await confirmLeaveHeldBlocks(context, ref)) return;
+    if (!context.mounted) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
     await ref.read(authProvider.notifier).logout(forget: forget);
   }
 
+  Future<void> _delete(
+    BuildContext context,
+    WidgetRef ref,
+    RouterProfile profile,
+  ) async {
+    if (!await confirmLeaveHeldBlocks(context, ref)) return;
+    if (!context.mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Remove ${profile.name}?'),
+        content: const Text(
+          'This forgets the saved login, watch list and block timers for '
+          'this router. Nicknames are kept.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    await ref.read(authProvider.notifier).deleteProfile(profile.id);
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final routerIp = ref.watch(authProvider.select((s) => s.routerIp));
+    final profile = ref.watch(authProvider.select((s) => s.active));
     final targets = ref.watch(devicesProvider.select((s) => s.targets));
+    final capabilities = ref.watch(routerCapabilitiesProvider);
+    final appHoldsBlocks = !(capabilities?.routerExpiresBlocks ?? true);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(
         children: [
-          ListTile(
-            leading: const Icon(Icons.router_outlined),
-            title: const Text('Router IP'),
-            subtitle: Text(routerIp),
-            trailing: const Icon(Icons.edit_outlined),
-            onTap: () => _editRouterIp(context, ref),
-          ),
+          if (profile != null) ...[
+            ListTile(
+              leading: const Icon(Icons.dns_outlined),
+              title: Text(profile.name),
+              subtitle: Text(profile.type.label),
+            ),
+            ListTile(
+              leading: const Icon(Icons.router_outlined),
+              title: const Text('Router IP'),
+              subtitle: Text(profile.host),
+              trailing: const Icon(Icons.edit_outlined),
+              onTap: () => _editHost(context, ref),
+            ),
+          ],
           ListTile(
             leading: const Icon(Icons.gps_fixed),
             title: const Text('Watch list'),
@@ -59,18 +106,31 @@ class SettingsScreen extends ConsumerWidget {
             onTap: () => _logout(context, ref, forget: false),
           ),
           ListTile(
-            leading: const Icon(Icons.delete_outline),
+            leading: const Icon(Icons.key_off_outlined),
             title: const Text('Sign out and forget saved login'),
             onTap: () => _logout(context, ref, forget: true),
           ),
+          if (profile != null)
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('Remove this router'),
+              onTap: () => _delete(context, ref, profile),
+            ),
           const Divider(),
-          const ListTile(
-            leading: Icon(Icons.info_outline),
-            title: Text('Good to know'),
+          ListTile(
+            leading: const Icon(Icons.info_outline),
+            title: const Text('Good to know'),
             subtitle: Text(
-              'Bans only block WiFi on this router, not mobile data. '
-              'Watch mode only runs while the app is open. '
-              'Bans are cleared when the router reboots.',
+              appHoldsBlocks
+                  ? 'This router has no block timer: a block stays until '
+                        'Naptime removes it, so keep the app open (a Windows '
+                        'PC is the best host). Blocked devices stay on the '
+                        'WiFi but lose internet access; mobile data still '
+                        'works. The router allows one admin session, so '
+                        'using its web page signs Naptime out and back.'
+                  : 'Bans only block WiFi on this router, not mobile data. '
+                        'Watch mode only runs while the app is open. '
+                        'Bans are cleared when the router reboots.',
             ),
           ),
         ],
@@ -79,16 +139,16 @@ class SettingsScreen extends ConsumerWidget {
   }
 }
 
-class _RouterIpDialog extends StatefulWidget {
-  const _RouterIpDialog({required this.initial});
+class _RouterHostDialog extends StatefulWidget {
+  const _RouterHostDialog({required this.initial});
 
   final String initial;
 
   @override
-  State<_RouterIpDialog> createState() => _RouterIpDialogState();
+  State<_RouterHostDialog> createState() => _RouterHostDialogState();
 }
 
-class _RouterIpDialogState extends State<_RouterIpDialog> {
+class _RouterHostDialogState extends State<_RouterHostDialog> {
   final _formKey = GlobalKey<FormState>();
   late final _controller = TextEditingController(text: widget.initial);
 

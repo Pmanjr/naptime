@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:naptime/data/local_store.dart';
 import 'package:naptime/data/models.dart';
+import 'package:naptime/data/router_client.dart';
 import 'package:naptime/logic/watch_logic.dart';
 
 const _phone = 'aa:bb:cc:dd:ee:01';
@@ -104,11 +105,16 @@ void main() {
   group('mergeDevices', () {
     test('merges leases, online clients, bans, nicknames and targets', () {
       final devices = mergeDevices(
-        leases: const [
-          DhcpLease(mac: _phone, hostname: 'test-phone', ip: '192.0.2.50'),
-          DhcpLease(mac: _laptop, hostname: 'test-laptop', ip: '192.0.2.51'),
+        routerDevices: const [
+          RouterDevice(mac: _phone, hostname: 'test-phone', ip: '192.0.2.50'),
+          RouterDevice(
+            mac: _laptop,
+            hostname: 'test-laptop',
+            ip: '192.0.2.51',
+            online: true,
+          ),
+          RouterDevice(mac: 'aa:bb:cc:dd:ee:03', online: true),
         ],
-        onlineMacs: {_laptop, 'aa:bb:cc:dd:ee:03'},
         bannedMacs: {_phone},
         banRecords: {_phone: BanRecord(until: napUntil)},
         nicknames: {_laptop: 'Work laptop'},

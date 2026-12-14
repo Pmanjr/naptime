@@ -14,7 +14,8 @@ class NaptimeApp extends ConsumerStatefulWidget {
   ConsumerState<NaptimeApp> createState() => _NaptimeAppState();
 }
 
-class _NaptimeAppState extends ConsumerState<NaptimeApp> {
+class _NaptimeAppState extends ConsumerState<NaptimeApp>
+    with WidgetsBindingObserver {
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
   final _navigatorKey = GlobalKey<NavigatorState>();
   bool _restoring = true;
@@ -22,10 +23,26 @@ class _NaptimeAppState extends ConsumerState<NaptimeApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     Future.microtask(() async {
       await ref.read(authProvider.notifier).restore();
       if (mounted) setState(() => _restoring = false);
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Timers do not run while the app is suspended, so catch up on resume:
+  /// blocks that expired in the meantime are removed right away.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    if (!ref.read(authProvider).loggedIn) return;
+    ref.read(devicesProvider.notifier).resume();
   }
 
   void _showEvent(NapEvent event) {
@@ -41,6 +58,7 @@ class _NaptimeAppState extends ConsumerState<NaptimeApp> {
     messenger.showSnackBar(
       SnackBar(
         behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: event.kind == NapEventKind.error ? 8 : 4),
         content: Row(
           children: [
             Icon(icon, color: color),

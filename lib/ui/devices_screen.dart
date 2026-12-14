@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/models.dart';
 import '../state/providers.dart';
 import 'device_sheet.dart';
+import 'profile_switcher.dart';
 import 'settings_screen.dart';
 
 class DevicesScreen extends ConsumerWidget {
@@ -18,7 +19,7 @@ class DevicesScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Naptime'),
+        title: const ProfileSwitcher(),
         actions: [
           IconButton(
             tooltip: 'Refresh',
@@ -37,6 +38,7 @@ class DevicesScreen extends ConsumerWidget {
       body: Column(
         children: [
           if (active.isNotEmpty) _WatchBanner(targets: active, now: now),
+          if (state.heldBlocks > 0) _HeldBlocksBanner(count: state.heldBlocks),
           if (state.error != null)
             MaterialBanner(
               content: Text(state.error!),
@@ -162,7 +164,12 @@ class _DeviceTile extends StatelessWidget {
         : device.online
         ? Colors.green
         : scheme.outlineVariant;
-    final details = [device.mac, if (device.ip != null) device.ip!].join(' · ');
+    final details = [
+      device.mac,
+      if (device.ip != null) device.ip!,
+      if (device.wired) device.port ?? 'Wired',
+      if (device.isThisDevice) 'This device',
+    ].join(' · ');
 
     return ListTile(
       leading: Tooltip(
@@ -197,6 +204,40 @@ class _DeviceTile extends StatelessWidget {
       ),
       trailing: device.banned ? BanBadge(device: device, now: now) : null,
       onTap: () => showDeviceSheet(context, device.mac),
+    );
+  }
+}
+
+/// Shown while the router holds blocks that only this app removes.
+class _HeldBlocksBanner extends StatelessWidget {
+  const _HeldBlocksBanner({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          children: [
+            Icon(Icons.hourglass_top, color: scheme.onSecondaryContainer),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                '${count == 1 ? '1 block stays' : '$count blocks stay'} until '
+                'Naptime removes ${count == 1 ? 'it' : 'them'}. Keep the app '
+                'open.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSecondaryContainer,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

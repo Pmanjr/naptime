@@ -9,11 +9,10 @@ import 'state/providers.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
+  final store = await SharedPrefsLocalStore.open(prefs);
   runApp(
     ProviderScope(
-      overrides: [
-        localStoreProvider.overrideWithValue(SharedPrefsLocalStore(prefs)),
-      ],
+      overrides: [localStoreProvider.overrideWithValue(store)],
       child: const NaptimeApp(),
     ),
   );

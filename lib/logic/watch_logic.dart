@@ -1,5 +1,6 @@
 import '../data/local_store.dart';
 import '../data/models.dart';
+import '../data/router_client.dart';
 
 /// A ban the watch loop should issue.
 class RebanAction {
@@ -55,29 +56,35 @@ List<RebanAction> computeRebans({
   return actions;
 }
 
-/// Merges DHCP leases, online clients and bans into one sorted device list.
+/// Merges the router's device list, blocks and local data into one sorted
+/// list. [localAddresses] are this machine's IPs, used to flag it.
 List<Device> mergeDevices({
-  required List<DhcpLease> leases,
-  required Set<String> onlineMacs,
+  required List<RouterDevice> routerDevices,
   required Set<String> bannedMacs,
   required Map<String, BanRecord> banRecords,
   required Map<String, String> nicknames,
   required List<WatchTarget> targets,
+  Set<String> localAddresses = const {},
 }) {
-  final leaseByMac = {for (final l in leases) l.mac: l};
-  final macs = {...leaseByMac.keys, ...onlineMacs, ...bannedMacs};
+  final byMac = {for (final d in routerDevices) d.mac: d};
+  final macs = {...byMac.keys, ...bannedMacs};
 
   final devices = [
     for (final mac in macs)
       Device(
         mac: mac,
-        hostname: leaseByMac[mac]?.hostname,
-        ip: leaseByMac[mac]?.ip,
+        hostname: byMac[mac]?.hostname,
+        ip: byMac[mac]?.ip,
         nickname: nicknames[mac],
-        online: onlineMacs.contains(mac) && !bannedMacs.contains(mac),
+        online: (byMac[mac]?.online ?? false) && !bannedMacs.contains(mac),
         banned: bannedMacs.contains(mac),
         bannedUntil: bannedMacs.contains(mac) ? banRecords[mac]?.until : null,
-        isTarget: targets.any((t) => t.matches(mac, leaseByMac[mac]?.hostname)),
+        isTarget: targets.any((t) => t.matches(mac, byMac[mac]?.hostname)),
+        wired: byMac[mac]?.wired ?? false,
+        port: byMac[mac]?.port,
+        isThisDevice:
+            (byMac[mac]?.isCurrentClient ?? false) ||
+            localAddresses.contains(byMac[mac]?.ip),
       ),
   ];
 

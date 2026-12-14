@@ -89,6 +89,9 @@ class Device {
     this.banned = false,
     this.bannedUntil,
     this.isTarget = false,
+    this.wired = false,
+    this.port,
+    this.isThisDevice = false,
   });
 
   final String mac;
@@ -101,6 +104,13 @@ class Device {
   /// Known only for bans issued by this app; the router does not report it.
   final DateTime? bannedUntil;
   final bool isTarget;
+
+  /// Connected by cable rather than WiFi, with its LAN port when known.
+  final bool wired;
+  final String? port;
+
+  /// The device Naptime is running on. It is never blocked.
+  final bool isThisDevice;
 
   String get displayName => nickname ?? hostname ?? 'Unknown device';
 }

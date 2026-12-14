@@ -5,63 +5,13 @@ import 'package:naptime/data/local_store.dart';
 import 'package:naptime/data/models.dart';
 import 'package:naptime/state/providers.dart';
 
+import 'fake_router.dart';
+
 const _phone = 'aa:bb:cc:dd:ee:01';
 const _phoneRandom = 'aa:bb:cc:dd:ee:91';
 const _laptop = 'aa:bb:cc:dd:ee:02';
 
-/// In-memory router: bans kick the client and block it until lifted.
-class FakeRouter implements RouterClient {
-  List<DhcpLease> leases = [];
-  Set<String> online = {};
-  Set<String> banned = {};
-  final banCalls = <(String, Duration)>[];
-  final unbanCalls = <String>[];
-  Exception? failWith;
-
-  void _check() {
-    final error = failWith;
-    if (error != null) throw error;
-  }
-
-  @override
-  Future<void> login(String username, String password) async => _check();
-
-  @override
-  Future<List<DhcpLease>> fetchLeases() async {
-    _check();
-    return List.of(leases);
-  }
-
-  @override
-  Future<Set<String>> fetchOnlineMacs() async {
-    _check();
-    return Set.of(online);
-  }
-
-  @override
-  Future<Set<String>> fetchBannedMacs() async {
-    _check();
-    return Set.of(banned);
-  }
-
-  @override
-  Future<void> banClient(String mac, Duration duration) async {
-    _check();
-    banCalls.add((mac, duration));
-    banned.add(mac);
-    online.remove(mac);
-  }
-
-  @override
-  Future<void> unbanClient(String mac) async {
-    _check();
-    unbanCalls.add(mac);
-    banned.remove(mac);
-  }
-
-  @override
-  void close() {}
-}
+const _profile = 'test-profile';
 
 void main() {
   late FakeRouter router;
@@ -69,6 +19,7 @@ void main() {
   late ProviderContainer container;
   late DateTime now;
   late List<NapEvent> events;
+  var localIps = <String>{};
 
   DevicesController controller() => container.read(devicesProvider.notifier);
   DevicesState state() => container.read(devicesProvider);
@@ -76,6 +27,7 @@ void main() {
 
   setUp(() {
     now = DateTime(2030, 1, 1, 14);
+    localIps = {};
     router = FakeRouter()
       ..leases = const [
         DhcpLease(mac: _phone, hostname: 'test-phone', ip: '192.0.2.50'),
@@ -88,6 +40,8 @@ void main() {
         localStoreProvider.overrideWithValue(store),
         credentialStoreProvider.overrideWithValue(InMemoryCredentialStore()),
         routerClientProvider.overrideWithValue(router),
+        activeProfileIdProvider.overrideWithValue(_profile),
+        localAddressesProvider.overrideWithValue(() async => localIps),
         clockProvider.overrideWithValue(() => now),
         timersEnabledProvider.overrideWithValue(false),
       ],
@@ -123,7 +77,7 @@ void main() {
     expect(device(_phone).banned, isTrue);
     expect(device(_phone).online, isFalse);
     expect(device(_phone).bannedUntil, now.add(const Duration(minutes: 72)));
-    expect(store.bans.keys, [_phone]);
+    expect(store.bans(_profile).keys, [_phone]);
   });
 
   test('unban lifts the ban and forgets the record', () async {
@@ -135,7 +89,7 @@ void main() {
     expect(ok, isTrue);
     expect(router.unbanCalls, [_phone]);
     expect(device(_phone).banned, isFalse);
-    expect(store.bans, isEmpty);
+    expect(store.bans(_profile), isEmpty);
   });
 
   test('nicknames are stored locally and shown', () async {
@@ -158,12 +112,12 @@ void main() {
 
     test('toggleTarget stores hostname and MAC', () {
       expect(device(_phone).isTarget, isTrue);
-      expect(store.targets.single.mac, _phone);
-      expect(store.targets.single.hostname, 'test-phone');
+      expect(store.targets(_profile).single.mac, _phone);
+      expect(store.targets(_profile).single.hostname, 'test-phone');
 
       controller().toggleTarget(device(_phone));
       expect(device(_phone).isTarget, isFalse);
-      expect(store.targets, isEmpty);
+      expect(store.targets(_profile), isEmpty);
     });
 
     test('is idle until a target is napped', () async {
@@ -176,7 +130,10 @@ void main() {
       await controller().nap(device(_phone), const Duration(hours: 2));
 
       expect(state().activeTargets(now), hasLength(1));
-      expect(store.targets.single.napUntil, now.add(const Duration(hours: 2)));
+      expect(
+        store.targets(_profile).single.napUntil,
+        now.add(const Duration(hours: 2)),
+      );
     });
 
     test('re-bans a random-MAC reconnect for the remaining nap time', () async {
@@ -252,7 +209,7 @@ void main() {
 
         expect(router.unbanCalls.toSet(), {_phone, _phoneRandom});
         expect(state().activeTargets(now), isEmpty);
-        expect(store.bans, isEmpty);
+        expect(store.bans(_profile), isEmpty);
 
         // The device may reconnect now without being kicked again.
         router.banCalls.clear();
@@ -292,7 +249,7 @@ void main() {
       expect(expired, hasLength(1));
       expect(expired.single.message, contains('test-phone'));
       expect(device(_phone).banned, isFalse);
-      expect(store.bans, isEmpty);
+      expect(store.bans(_profile), isEmpty);
     });
 
     test('expireTick clears a finished nap on the target', () async {
@@ -303,7 +260,7 @@ void main() {
       now = now.add(const Duration(minutes: 31));
       controller().expireTick();
 
-      expect(store.targets.single.napUntil, isNull);
+      expect(store.targets(_profile).single.napUntil, isNull);
       expect(state().activeTargets(now), isEmpty);
     });
 
@@ -315,7 +272,7 @@ void main() {
       await controller().refresh();
 
       expect(device(_phone).banned, isFalse);
-      expect(store.bans, isEmpty);
+      expect(store.bans(_profile), isEmpty);
     });
   });
 
@@ -332,7 +289,7 @@ void main() {
 
       expect(ok, isFalse);
       expect(device(_phone).banned, isFalse);
-      expect(store.bans, isEmpty);
+      expect(store.bans(_profile), isEmpty);
       expect(events.single.kind, NapEventKind.error);
 
       await controller().refresh();

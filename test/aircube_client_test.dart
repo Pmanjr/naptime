@@ -380,6 +380,81 @@ void main() {
     });
   });
 
+  group('RouterClient interface', () {
+    setUp(() => client.login(_user, _pass));
+
+    test('listDevices merges leases with online WiFi clients', () async {
+      ubus.onCall = (_, object, method, _) => object == 'ubnt'
+          ? FakeUbus.ok({
+              'results': {
+                'dhcp': {
+                  'lease': [
+                    {
+                      'mac': 'aa:bb:cc:dd:ee:01',
+                      'hostname': 'test-phone',
+                      'ip': '192.0.2.50',
+                    },
+                    {'mac': 'aa:bb:cc:dd:ee:02', 'hostname': '*'},
+                  ],
+                },
+              },
+            })
+          : FakeUbus.ok({
+              'clients': {
+                'aa:bb:cc:dd:ee:01': {'auth': true},
+                'aa:bb:cc:dd:ee:03': {'auth': true},
+              },
+            });
+
+      final devices = await client.listDevices();
+
+      expect(devices.map((d) => (d.mac, d.online)), [
+        ('aa:bb:cc:dd:ee:01', true),
+        ('aa:bb:cc:dd:ee:02', false),
+        ('aa:bb:cc:dd:ee:03', true),
+      ]);
+      expect(devices[0].hostname, 'test-phone');
+      expect(devices[0].ip, '192.0.2.50');
+      expect(devices[1].hostname, isNull);
+      expect(devices.any((d) => d.wired || d.isCurrentClient), isFalse);
+    });
+
+    test('block, unblock and listBlocked map to the hostapd calls', () async {
+      ubus.onCall = (_, _, method, _) => method == 'list_bans'
+          ? FakeUbus.ok({
+              'clients': ['aa:bb:cc:dd:ee:01'],
+            })
+          : FakeUbus.ok();
+
+      final id = await client.block(
+        'aa:bb:cc:dd:ee:01',
+        duration: const Duration(hours: 1),
+        label: 'ignored',
+      );
+      await client.unblock('aa:bb:cc:dd:ee:01');
+      final blocked = await client.listBlocked();
+
+      expect(id, isNull);
+      expect(blocked, {'aa:bb:cc:dd:ee:01'});
+      final ban = ubus.paramsAt(1);
+      expect(ban[2], 'del_client');
+      expect(ban[3], {
+        'addr': 'aa:bb:cc:dd:ee:01',
+        'reason': 5,
+        'deauth': true,
+        'ban_time': 3600000,
+      });
+      expect((ubus.paramsAt(2)[3] as Map)['ban_time'], 1);
+      expect(ubus.paramsAt(3)[2], 'list_bans');
+    });
+
+    test('block needs a duration: the router runs the timer', () async {
+      await expectLater(client.block('aa:bb:cc:dd:ee:01'), throwsArgumentError);
+      expect(client.capabilities.routerExpiresBlocks, isTrue);
+      expect(client.capabilities.blocksWifiAssociation, isTrue);
+    });
+  });
+
   group('acceptBadCertificateFor', () {
     test('accepts only the configured router host', () {
       expect(acceptBadCertificateFor(_routerIp, _routerIp), isTrue);

@@ -75,6 +75,10 @@ class _DeviceSheetState extends ConsumerState<_DeviceSheet> {
     }
 
     final controller = ref.read(devicesProvider.notifier);
+    final capabilities = ref.watch(routerCapabilitiesProvider);
+    final appHoldsBlock = !(capabilities?.routerExpiresBlocks ?? true);
+    final keepsWifi = !(capabilities?.blocksWifiAssociation ?? true);
+    final canNap = !_busy && !device.isThisDevice;
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.fromLTRB(
@@ -121,19 +125,34 @@ class _DeviceSheetState extends ConsumerState<_DeviceSheet> {
             const SizedBox(height: 20),
             Text('Nap mode', style: theme.textTheme.titleSmall),
             const SizedBox(height: 8),
+            if (device.isThisDevice)
+              const _Note(
+                icon: Icons.phonelink_lock_outlined,
+                text:
+                    'This is the device Naptime is running on. It cannot be '
+                    'blocked.',
+              ),
+            if (appHoldsBlock && !device.isThisDevice)
+              _Note(
+                icon: Icons.hourglass_top,
+                text:
+                    'Block stays until Naptime removes it. Keep the app open'
+                    '${keepsWifi ? '. The device stays on the WiFi but loses '
+                              'internet access.' : '.'}',
+              ),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
                 for (final (label, duration) in _presets)
                   FilledButton.tonal(
-                    onPressed: _busy
-                        ? null
-                        : () => _run(() => controller.nap(device, duration)),
+                    onPressed: canNap
+                        ? () => _run(() => controller.nap(device, duration))
+                        : null,
                     child: Text(label),
                   ),
                 OutlinedButton(
-                  onPressed: _busy ? null : () => _custom(device),
+                  onPressed: canNap ? () => _custom(device) : null,
                   child: const Text('Custom'),
                 ),
               ],
@@ -166,6 +185,35 @@ class _DeviceSheetState extends ConsumerState<_DeviceSheet> {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _Note extends StatelessWidget {
+  const _Note({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = theme.colorScheme.onSurfaceVariant;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: color),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: theme.textTheme.bodySmall?.copyWith(color: color),
+            ),
+          ),
+        ],
       ),
     );
   }

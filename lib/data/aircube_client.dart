@@ -6,35 +6,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 
 import 'models.dart';
+import 'router_client.dart';
 
-/// Thrown when the router rejects the credentials or the session cannot be
-/// re-established.
-class RouterAuthException implements Exception {
-  const RouterAuthException(this.message);
-  final String message;
-  @override
-  String toString() => message;
-}
-
-/// Thrown for transport problems and unexpected router responses.
-class RouterException implements Exception {
-  const RouterException(this.message);
-  final String message;
-  @override
-  String toString() => message;
-}
-
-/// Everything the app needs from the router. The UI and the watch logic only
-/// depend on this interface, so they can be tested with a fake.
-abstract interface class RouterClient {
-  Future<void> login(String username, String password);
-  Future<List<DhcpLease>> fetchLeases();
-  Future<Set<String>> fetchOnlineMacs();
-  Future<Set<String>> fetchBannedMacs();
-  Future<void> banClient(String mac, Duration duration);
-  Future<void> unbanClient(String mac);
-  void close();
-}
+export 'router_client.dart';
 
 /// Self-signed certificates are accepted for the configured router only.
 bool acceptBadCertificateFor(String configuredHost, String actualHost) =>
@@ -98,7 +72,6 @@ class AircubeClient implements RouterClient {
     _password = password;
   }
 
-  @override
   Future<List<DhcpLease>> fetchLeases() async {
     final data = await _call('ubnt', 'stats', const {});
     final results = data?['results'];
@@ -108,19 +81,16 @@ class AircubeClient implements RouterClient {
     return [for (final entry in leases) ?DhcpLease.fromJson(entry)];
   }
 
-  @override
   Future<Set<String>> fetchOnlineMacs() async {
     final data = await _call(hostapdObject, 'get_clients', const {});
     return _parseMacs(data?['clients']);
   }
 
-  @override
   Future<Set<String>> fetchBannedMacs() async {
     final data = await _call(hostapdObject, 'list_bans', const {});
     return _parseMacs(data?['clients']);
   }
 
-  @override
   Future<void> banClient(String mac, Duration duration) async {
     final ms = duration.inMilliseconds < 1 ? 1 : duration.inMilliseconds;
     await _call(hostapdObject, 'del_client', {
@@ -132,9 +102,53 @@ class AircubeClient implements RouterClient {
   }
 
   /// A 1 ms ban replaces the running one and expires immediately.
-  @override
   Future<void> unbanClient(String mac) =>
       banClient(mac, const Duration(milliseconds: 1));
+
+  // -- RouterClient ---------------------------------------------------------
+
+  /// hostapd expires the ban itself and kicks the client off the WiFi.
+  @override
+  RouterCapabilities get capabilities => const RouterCapabilities(
+    routerExpiresBlocks: true,
+    blocksWifiAssociation: true,
+  );
+
+  /// DHCP leases merged with the clients currently associated to the WiFi.
+  @override
+  Future<List<RouterDevice>> listDevices() async {
+    final results = await Future.wait<Object>([
+      fetchLeases(),
+      fetchOnlineMacs(),
+    ]);
+    final leases = results[0] as List<DhcpLease>;
+    final online = results[1] as Set<String>;
+    final leased = {for (final l in leases) l.mac};
+    return [
+      for (final l in leases)
+        RouterDevice(
+          mac: l.mac,
+          hostname: l.hostname,
+          ip: l.ip,
+          online: online.contains(l.mac),
+        ),
+      for (final mac in online)
+        if (!leased.contains(mac)) RouterDevice(mac: mac, online: true),
+    ];
+  }
+
+  @override
+  Future<String?> block(String mac, {Duration? duration, String? label}) async {
+    if (duration == null) throw ArgumentError.notNull('duration');
+    await banClient(mac, duration);
+    return null;
+  }
+
+  @override
+  Future<void> unblock(String mac) => unbanClient(mac);
+
+  @override
+  Future<Set<String>> listBlocked() => fetchBannedMacs();
 
   @override
   void close() {
