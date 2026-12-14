@@ -158,6 +158,8 @@ be reached, the removal is retried every 30 seconds.
   Naptime on another device, or after app data was cleared) is shown as
   `BANNED` without a countdown and is only removed with **Unban**.
 - Rules survive a router reboot, unlike airCube bans.
+- Verified against firmware V1.0.10P2N21 with `tool/zte_smoke.ps1`. Other
+  firmware may differ.
 - The device list only contains devices that are connected right now.
 - Rule names are limited to 32 ASCII characters; other characters in a
   nickname are replaced.
@@ -216,6 +218,7 @@ lib/
   data/router_client.dart    RouterClient interface, profiles, router types
   data/aircube_client.dart   airCube ubus client
   data/zte_f1611a_client.dart ZTE F1611A web interface client
+  data/zte_integrity.dart    request signing the ZTE web interface expects
   data/local_store.dart      profiles, nicknames, watch lists, block timers,
                              credentials
   data/models.dart           leases, devices, watch targets
@@ -225,6 +228,19 @@ lib/
   ui/                        screens
 test/                        clients (mock HTTP, fake XML/HTML), watch logic,
                              controllers, profiles, UI smoke tests
+tool/zte_smoke.ps1           live check against a real ZTE F1611A
+```
+
+### Live check against a ZTE F1611A
+
+`tool/zte_smoke.ps1` logs in to your own router, blocks one device for a
+minute, removes the block and checks every step. It asks for the admin
+password at a hidden prompt, keeps it in the process environment for the run
+only, and prints MAC addresses masked. Run it without arguments to list the
+devices and choose one; `-Probe` only reads and changes nothing.
+
+```powershell
+.\tool\zte_smoke.ps1
 ```
 
 ## License
